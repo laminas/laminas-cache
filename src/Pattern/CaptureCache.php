@@ -376,20 +376,20 @@ final class CaptureCache extends AbstractPattern
      * A lexical resolution is required because parent directories may not
      * exist yet when the first cache file is written.
      *
-     * DIRECTORY_SEPARATOR is used throughout to ensure resolution works
-     * correctly with Windows.
-     *
      * @throws Exception\InvalidArgumentException
      */
     private function getCacheFilePath(string $pageId, string|null $publicDir): string
     {
-        $relative = $this->pageId2Path($pageId) . DIRECTORY_SEPARATOR . $this->pageId2Filename($pageId);
+        $relative = $this->pageId2Path($pageId) . '/' . $this->pageId2Filename($pageId);
 
+        // To simplify comparisons and looping over segments, ensure we use / as
+        // the directory separator, regardless of platform; will still resolve,
+        // as Windows FS APIs understand /.
         if (DIRECTORY_SEPARATOR !== '/') {
             $relative = str_replace('\\', '/', $relative);
         }
 
-        $prefix   = str_starts_with($relative, '/') ? DIRECTORY_SEPARATOR : '';
+        $prefix   = str_starts_with($relative, '/') ? '/' : '';
         $segments = [];
         foreach (explode('/', $relative) as $segment) {
             if ($segment === '' || $segment === '.') {
@@ -410,22 +410,14 @@ final class CaptureCache extends AbstractPattern
             array_pop($segments);
         }
 
-        $normalized = implode(DIRECTORY_SEPARATOR, $segments);
+        $normalized = implode('/', $segments);
 
         if ($publicDir === null) {
             return $prefix . $normalized;
         }
 
-        $root = rtrim($publicDir, DIRECTORY_SEPARATOR);
-        $file = $root . DIRECTORY_SEPARATOR . ltrim($normalized, DIRECTORY_SEPARATOR);
+        $root = rtrim($publicDir, '/');
 
-        // Defensive invariant: the result must stay below the public directory.
-        if (! str_starts_with($file, $root . DIRECTORY_SEPARATOR)) {
-            throw new Exception\InvalidArgumentException(
-                "Page id '{$pageId}' resolves outside of public directory"
-            );
-        }
-
-        return $file;
+        return $root . '/' . ltrim($normalized, '/');
     }
 }
