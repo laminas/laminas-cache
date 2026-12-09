@@ -17,6 +17,7 @@ use function file_exists;
 use function file_get_contents;
 use function file_put_contents;
 use function implode;
+use function is_string;
 use function ltrim;
 use function mkdir;
 use function ob_implicit_flush;
