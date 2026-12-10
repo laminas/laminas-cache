@@ -8,6 +8,7 @@ use DirectoryIterator;
 use Laminas\Cache;
 use Laminas\Cache\Exception\LogicException;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 
 use function error_get_last;
@@ -127,6 +128,159 @@ final class CaptureCacheTest extends AbstractCommonPatternTestCase
         $this->pattern->set('content', '/dir1/dir2/');
         self::assertFileExists($this->tmpCacheDir . '/dir1/dir2/test.html');
         self::assertStringEqualsFile($this->tmpCacheDir . '/dir1/dir2/test.html', 'content');
+    }
+
+    public function testSetDoesNotWriteOutsidePublicDirForTraversalPageId(): void
+    {
+        // Keep the whole scenario inside tmpCacheDir so that tearDown() cleans
+        // up anything written above public_dir. public_dir itself is nested
+        // three levels deep, like the documented Quick Start deployment.
+        $publicDir = $this->tmpCacheDir . '/wwwroot/static/public';
+        self::assertTrue(mkdir($publicDir, 0777, true));
+
+        $captureCache = new Cache\Pattern\CaptureCache(
+            new Cache\Pattern\PatternOptions(['public_dir' => $publicDir])
+        );
+
+        $outsideFile = $this->tmpCacheDir . '/wwwroot/static/t3.php';
+
+        // Control: an ordinary page id still writes inside public_dir.
+        $captureCache->set('inside', '/dir1/dir2/file.html');
+        self::assertFileExists($publicDir . '/dir1/dir2/file.html');
+        self::assertStringEqualsFile($publicDir . '/dir1/dir2/file.html', 'inside');
+
+        // Web servers do not normalise dot segments in the query string, so
+        // REQUEST_URI can carry them into the auto-detected page id. The
+        // unfixed code needs two requests: the first creates a directory
+        // literally named "x?q=.." and then fails at the following mkdir();
+        // the second takes the early return in createDirectoryStructure()
+        // and writes the file.
+        $_SERVER['REQUEST_URI'] = '/x?q=../../../t3.php';
+        for ($request = 1; $request <= 2; $request++) {
+            try {
+                $captureCache->set('response body');
+            } catch (Cache\Exception\RuntimeException | Cache\Exception\InvalidArgumentException) {
+                // A fix may reject the traversal outright instead of writing.
+            }
+        }
+
+        // Document the exploit: when the boundary is broken, the artefact is
+        // the response body at a path above public_dir.
+        if (file_exists($outsideFile)) {
+            self::assertStringEqualsFile($outsideFile, 'response body');
+        }
+
+        // Security property: public_dir is a hard write boundary.
+        self::assertFileDoesNotExist($outsideFile);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function traversalPageIdProvider(): array
+    {
+        return [
+            'query string traversal' => ['/x?q=../../../t3.php'],
+            'root traversal'         => ['/../../../t3.php'],
+            'nested traversal'       => ['/dir/../../../t3.php'],
+            'relative traversal'     => ['../t3.php'],
+            'index filename'         => ['/dir/../../'],
+        ];
+    }
+
+    #[DataProvider('traversalPageIdProvider')]
+    public function testSetRejectsExplicitTraversalPageId(string $pageId): void
+    {
+        $publicDir = $this->tmpCacheDir . '/wwwroot/static/public';
+        self::assertTrue(mkdir($publicDir, 0777, true));
+
+        $captureCache = new Cache\Pattern\CaptureCache(
+            new Cache\Pattern\PatternOptions(['public_dir' => $publicDir])
+        );
+
+        $rejected = false;
+        try {
+            $captureCache->set('response body', $pageId);
+        } catch (Cache\Exception\InvalidArgumentException $exception) {
+            $rejected = true;
+            self::assertStringContainsString('resolves outside of public directory', $exception->getMessage());
+        }
+
+        self::assertTrue($rejected, 'Traversal page id was not rejected');
+        self::assertFileDoesNotExist($this->tmpCacheDir . '/wwwroot/static/t3.php');
+        self::assertDirectoryDoesNotExist($publicDir . DIRECTORY_SEPARATOR . 'x?q=..');
+    }
+
+    public function testReadOperationsRejectTraversalPageId(): void
+    {
+        $captureCache = new Cache\Pattern\CaptureCache($this->options);
+
+        $operations = [
+            'get'         => static function () use ($captureCache): void {
+                $captureCache->get('/../../../t3.php');
+            },
+            'has'         => static function () use ($captureCache): void {
+                $captureCache->has('/../../../t3.php');
+            },
+            'remove'      => static function () use ($captureCache): void {
+                $captureCache->remove('/../../../t3.php');
+            },
+            'getFilename' => static function () use ($captureCache): void {
+                $captureCache->getFilename('/../../../t3.php');
+            },
+        ];
+
+        foreach ($operations as $name => $operation) {
+            try {
+                $operation();
+            } catch (Cache\Exception\InvalidArgumentException $exception) {
+                self::assertStringContainsString('resolves outside of public directory', $exception->getMessage());
+                continue;
+            }
+
+            self::fail("{$name}() did not reject a traversal page id");
+        }
+    }
+
+    public function testGetFilenameWithoutPublicDirRejectsTraversalPageId(): void
+    {
+        $captureCache = new Cache\Pattern\CaptureCache();
+
+        $this->expectException(Cache\Exception\InvalidArgumentException::class);
+        $captureCache->getFilename('/../../../t3.php');
+    }
+
+    public function testDotSegmentsInsidePublicDirAreNormalized(): void
+    {
+        $captureCache = new Cache\Pattern\CaptureCache($this->options);
+        $captureCache->set('c', '/dir/../file.html');
+
+        self::assertFileExists($this->tmpCacheDir . '/file.html');
+        self::assertStringEqualsFile($this->tmpCacheDir . '/file.html', 'c');
+        self::assertDirectoryDoesNotExist($this->tmpCacheDir . '/dir');
+        self::assertEquals(
+            $this->tmpCacheDir . DIRECTORY_SEPARATOR . 'file.html',
+            $captureCache->getFilename('/dir/../file.html')
+        );
+    }
+
+    public function testEncodedDotSegmentsRemainLiteral(): void
+    {
+        $captureCache = new Cache\Pattern\CaptureCache($this->options);
+        $captureCache->set('c', '/%2e%2e/%2e%2e/t3.php');
+
+        $literal = $this->tmpCacheDir . '/%2e%2e/%2e%2e/t3.php';
+        self::assertFileExists($literal);
+        self::assertStringEqualsFile($literal, 'c');
+        self::assertFileDoesNotExist($this->tmpCacheDir . '/t3.php');
+    }
+
+    public function testLiteralDotNameStaysInside(): void
+    {
+        $captureCache = new Cache\Pattern\CaptureCache($this->options);
+        $captureCache->set('c', '/x?q=..');
+
+        $literal = $this->tmpCacheDir . '/x?q=..';
+        self::assertFileExists($literal);
+        self::assertStringEqualsFile($literal, 'c');
     }
 
     public function testGetThrowsLogicExceptionOnMissingPublicDir(): void
