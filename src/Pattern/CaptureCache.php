@@ -6,22 +6,27 @@ use GlobIterator;
 use Laminas\Cache\Exception;
 use Laminas\Stdlib\ErrorHandler;
 
+use function array_pop;
 use function array_unshift;
 use function assert;
 use function basename;
 use function chmod;
 use function decoct;
 use function dirname;
+use function explode;
 use function file_exists;
 use function file_get_contents;
 use function file_put_contents;
+use function implode;
 use function is_string;
+use function ltrim;
 use function mkdir;
 use function ob_implicit_flush;
 use function ob_start;
 use function rtrim;
 use function str_ends_with;
 use function str_replace;
+use function str_starts_with;
 use function umask;
 use function unlink;
 
@@ -50,6 +55,7 @@ final class CaptureCache extends AbstractPattern
     /**
      * Write content to page identity
      *
+     * @throws Exception\InvalidArgumentException
      * @throws Exception\LogicException
      */
     public function set(string $content, string|null $pageId = null): void
@@ -63,16 +69,16 @@ final class CaptureCache extends AbstractPattern
             $pageId = $this->detectPageId();
         }
 
-        $path = $this->pageId2Path($pageId);
-        $file = $path . DIRECTORY_SEPARATOR . $this->pageId2Filename($pageId);
+        $file = $this->getCacheFilePath($pageId, $publicDir);
 
-        $this->createDirectoryStructure($publicDir . DIRECTORY_SEPARATOR . $path);
-        $this->putFileContent($publicDir . DIRECTORY_SEPARATOR . $file, $content);
+        $this->createDirectoryStructure(dirname($file));
+        $this->putFileContent($file, $content);
     }
 
     /**
      * Get from cache
      *
+     * @throws Exception\InvalidArgumentException
      * @throws Exception\LogicException
      * @throws Exception\RuntimeException
      */
@@ -87,9 +93,7 @@ final class CaptureCache extends AbstractPattern
             $pageId = $this->detectPageId();
         }
 
-        $file = $publicDir
-            . DIRECTORY_SEPARATOR . $this->pageId2Path($pageId)
-            . DIRECTORY_SEPARATOR . $this->pageId2Filename($pageId);
+        $file = $this->getCacheFilePath($pageId, $publicDir);
 
         if (file_exists($file)) {
             ErrorHandler::start();
@@ -107,6 +111,7 @@ final class CaptureCache extends AbstractPattern
     /**
      * Checks if a cache with given id exists
      *
+     * @throws Exception\InvalidArgumentException
      * @throws Exception\LogicException
      */
     public function has(string|null $pageId = null): bool
@@ -120,9 +125,7 @@ final class CaptureCache extends AbstractPattern
             $pageId = $this->detectPageId();
         }
 
-        $file = $publicDir
-            . DIRECTORY_SEPARATOR . $this->pageId2Path($pageId)
-            . DIRECTORY_SEPARATOR . $this->pageId2Filename($pageId);
+        $file = $this->getCacheFilePath($pageId, $publicDir);
 
         return file_exists($file);
     }
@@ -130,6 +133,7 @@ final class CaptureCache extends AbstractPattern
     /**
      * Remove from cache
      *
+     * @throws Exception\InvalidArgumentException
      * @throws Exception\LogicException
      * @throws Exception\RuntimeException
      */
@@ -144,9 +148,7 @@ final class CaptureCache extends AbstractPattern
             $pageId = $this->detectPageId();
         }
 
-        $file = $publicDir
-            . DIRECTORY_SEPARATOR . $this->pageId2Path($pageId)
-            . DIRECTORY_SEPARATOR . $this->pageId2Filename($pageId);
+        $file = $this->getCacheFilePath($pageId, $publicDir);
 
         if (file_exists($file)) {
             ErrorHandler::start();
@@ -356,6 +358,8 @@ final class CaptureCache extends AbstractPattern
 
     /**
      * Returns the generated file name.
+     *
+     * @throws Exception\InvalidArgumentException
      */
     public function getFilename(string|null $pageId = null): string
     {
@@ -363,10 +367,58 @@ final class CaptureCache extends AbstractPattern
             $pageId = $this->detectPageId();
         }
 
-        $publicDir = $this->getOptions()->getPublicDir();
-        $path      = $this->pageId2Path($pageId);
-        $file      = $path . DIRECTORY_SEPARATOR . $this->pageId2Filename($pageId);
+        return $this->getCacheFilePath($pageId, $this->getOptions()->getPublicDir());
+    }
 
-        return $publicDir . $file;
+    /**
+     * Assemble the cache file path for a page id and resolve dot segments
+     * lexically, so that no page id can escape the configured public directory.
+     *
+     * A lexical resolution is required because parent directories may not
+     * exist yet when the first cache file is written.
+     *
+     * @throws Exception\InvalidArgumentException
+     */
+    private function getCacheFilePath(string $pageId, string|null $publicDir): string
+    {
+        $relative = $this->pageId2Path($pageId) . '/' . $this->pageId2Filename($pageId);
+
+        // To simplify comparisons and looping over segments, ensure we use / as
+        // the directory separator, regardless of platform; will still resolve,
+        // as Windows FS APIs understand /.
+        if (DIRECTORY_SEPARATOR !== '/') {
+            $relative = str_replace('\\', '/', $relative);
+        }
+
+        $prefix   = str_starts_with($relative, '/') ? '/' : '';
+        $segments = [];
+        foreach (explode('/', $relative) as $segment) {
+            if ($segment === '' || $segment === '.') {
+                continue;
+            }
+
+            if ($segment !== '..') {
+                $segments[] = $segment;
+                continue;
+            }
+
+            if ($segments === []) {
+                throw new Exception\InvalidArgumentException(
+                    "Page id '{$pageId}' resolves outside of public directory"
+                );
+            }
+
+            array_pop($segments);
+        }
+
+        $normalized = implode('/', $segments);
+
+        if ($publicDir === null) {
+            return $prefix . $normalized;
+        }
+
+        $root = rtrim($publicDir, '/');
+
+        return $root . '/' . ltrim($normalized, '/');
     }
 }
