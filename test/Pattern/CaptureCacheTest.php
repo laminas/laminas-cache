@@ -8,6 +8,7 @@ use DirectoryIterator;
 use Laminas\Cache;
 use Laminas\Cache\Exception\LogicException;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 
 use function error_get_last;
@@ -185,7 +186,7 @@ final class CaptureCacheTest extends AbstractCommonPatternTestCase
         ];
     }
 
-    /** @dataProvider traversalPageIdProvider */
+    #[DataProvider('traversalPageIdProvider')]
     public function testSetRejectsExplicitTraversalPageId(string $pageId): void
     {
         $publicDir = $this->tmpCacheDir . '/wwwroot/static/public';
